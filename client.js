@@ -1,6 +1,7 @@
 const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
 const statusEl = document.getElementById('status');
+const goBtn = document.getElementById('go');
 //const toggleBtn = document.getElementById('toggle');
 //const clearBtn = document.getElementById('clear');
 
@@ -8,6 +9,7 @@ const TILE_W = 16;
 const TILE_H = 16;
 const FETCH_MARGIN_TILES = 2;
 const CHECK_TILE_FETCH_INTERVAL = 1000;
+const MAX_DRAW_TILES = 4;
 
 let w = 0;
 let h = 0;
@@ -27,6 +29,8 @@ window.addEventListener('resize', resize);
 
 // Tile storage: key "ty,tx" (Y first) -> { cells: Set("lx,ly") } | null (null = fetch in flight)
 const tiles = new Map();
+const frozenTiles = new Set(); // tile keys that are frozen (blue) until "Go"
+const drawnTiles = new Set(); // tiles this user has drawn in since last "Go"
 const tileKey = (tx, ty) => `${ty},${tx}`;
 const localCellKey = (lx, ly) => `${lx},${ly}`;
 
@@ -140,7 +144,9 @@ function getLoadedTileRects() {
                 x: Math.floor(sx),
                 y: Math.floor(sy),
                 w: Math.ceil(ex) - Math.floor(sx),
-                h: Math.ceil(ey) - Math.floor(sy)
+                h: Math.ceil(ey) - Math.floor(sy),
+                tx,
+                ty
             });
         }
     }
@@ -148,8 +154,10 @@ function getLoadedTileRects() {
 }
 
 function drawLoadedBackground(rects) {
-    ctx.fillStyle = '#ffffff';
-    for (const r of rects) ctx.fillRect(r.x, r.y, r.w, r.h);
+    for (const r of rects) {
+        ctx.fillStyle = frozenTiles.has(tileKey(r.tx, r.ty)) ? '#0000ff' : '#ffffff';
+        ctx.fillRect(r.x, r.y, r.w, r.h);
+    }
 }
 
 function drawGrid(rects) {
@@ -204,6 +212,7 @@ function draw() {
             const tile = getTile(tx, ty);
             if (!tile || !tile.cells) continue; // null = fetch in flight, missing = not loaded
             if (tile.cells.size === 0) continue;
+            ctx.fillStyle = frozenTiles.has(tileKey(tx, ty)) ? '#ffffff' : '#000000';
             const baseX = tx * TILE_W;
             const baseY = ty * TILE_H;
             for (const k of tile.cells) {
@@ -330,6 +339,16 @@ function fetchTilesHTTP(rects) {
         .then((r) => r.json());
 }
 
+function addFrozenTiles(list) {
+    if (!Array.isArray(list)) return;
+    for (const k of list) frozenTiles.add(k);
+}
+
+function removeFrozenTiles(list) {
+    if (!Array.isArray(list)) return;
+    for (const k of list) frozenTiles.delete(k);
+}
+
 function getAndFetchTiles() {
     sendViewport();
 
@@ -370,6 +389,7 @@ function getAndFetchTiles() {
         fetchTilesHTTP(rects).then((data) => {
             if (data && data.tiles) {
                 applyTileData(data.tiles);
+                addFrozenTiles(data.frozen);
                 draw();
             } else {
                 send({ kind: 'fetch', fetchRectangles: rects, request: -1 });
@@ -401,6 +421,7 @@ function clearOffscreenTiles() {
         const tx = Number(parts[1]);
         if (tx < keep.minX || tx > keep.maxX || ty < keep.minY || ty > keep.maxY) {
             tiles.delete(k);
+            frozenTiles.delete(k);
         }
     }
 }
@@ -418,6 +439,7 @@ function connect() {
         }
         hasConnectedBefore = true;
         lastViewportKey = null;
+        drawnTiles.clear();
         getAndFetchTiles();
     });
     ws.addEventListener('close', () => {
@@ -439,9 +461,23 @@ function connect() {
             }
             if (msg.tiles) {
                 applyTileData(msg.tiles);
+                addFrozenTiles(msg.frozen);
                 if (!pausedLocal) draw();
                 clearOffscreenTiles();
             }
+            return;
+        }
+
+        if (msg.kind === 'freeze') {
+            addFrozenTiles(msg.tiles);
+            if (!pausedLocal) draw();
+            return;
+        }
+
+        if (msg.kind === 'unfreeze') {
+            removeFrozenTiles(msg.tiles);
+            drawnTiles.clear();
+            if (!pausedLocal) draw();
             return;
         }
 
@@ -461,10 +497,17 @@ function connect() {
 
 function sendDraw(x, y, value) {
     if (!wsReady) return;
-    send({ kind: 'draw', cells: [[x, y, value]] });
-    // Optimistic local update into the tile.
+
     const tx = floorDiv(x, TILE_W);
     const ty = floorDiv(y, TILE_H);
+    const fk = tileKey(tx, ty);
+    if (!drawnTiles.has(fk)) {
+        if (drawnTiles.size >= MAX_DRAW_TILES) return;
+        drawnTiles.add(fk);
+    }
+
+    send({ kind: 'draw', cells: [[x, y, value]] });
+    // Optimistic local update into the tile.
     const lx = mod(x, TILE_W);
     const ly = mod(y, TILE_H);
     let tile = getTile(tx, ty);
@@ -474,6 +517,7 @@ function sendDraw(x, y, value) {
     }
     const lk = localCellKey(lx, ly);
     if (value) tile.cells.add(lk); else tile.cells.delete(lk);
+    frozenTiles.add(fk);
     draw();
 }
 
@@ -540,6 +584,13 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('keyup', (e) => {
     if (e.code === 'Space') spaceDown = false;
+});
+
+goBtn.addEventListener('click', () => {
+    frozenTiles.clear();
+    drawnTiles.clear();
+    draw();
+    send({ kind: 'go' });
 });
 
 /*toggleBtn.addEventListener('click', () => {

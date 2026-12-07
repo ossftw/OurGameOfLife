@@ -11,9 +11,12 @@ const DB_PATH = process.env.DB_PATH || path.join(__dirname, "life.db");
 
 const TILE_W = 16;
 const TILE_H = 16;
+const MAX_DRAW_TILES = 4;
 
 // Sparse infinite board: key "x,y" -> true (source of truth, in-memory cache)
 const live = new Set();
+// cells in blue tile don't evolve until go
+const frozenTiles = new Set();
 const cellKey = (x, y) => `${x},${y}`;
 const parseCellKey = (k) => k.split(",").map(Number);
 
@@ -94,6 +97,21 @@ function step() {
     const next = new Set();
     for (const [k, n] of counts) {
         if (n === 3 || (n === 2 && live.has(k))) next.add(k);
+    }
+
+    // Frozen tiles keep their current cells: suppress births and preserve deaths.
+    if (frozenTiles.size) {
+        for (const k of next) {
+            if (live.has(k)) continue;
+            const [x, y] = parseCellKey(k);
+            const { tx, ty } = cellToTile(x, y);
+            if (frozenTiles.has(tileKey(tx, ty))) next.delete(k);
+        }
+        for (const k of live) {
+            const [x, y] = parseCellKey(k);
+            const { tx, ty } = cellToTile(x, y);
+            if (frozenTiles.has(tileKey(tx, ty))) next.add(k);
+        }
     }
 
     const changedTiles = new Set();
@@ -229,6 +247,7 @@ function fetchTiles(fetchRectangles) {
     }
 
     const tiles = {};
+    const frozen = [];
     for (const rect of rects) {
         const parts = partitionRectangle(rect);
         for (const part of parts) {
@@ -238,11 +257,12 @@ function fetchTiles(fetchRectangles) {
                     // Prefill null then fill (mirrors OWOT flow; missing stays null).
                     if (!(k in tiles)) tiles[k] = null;
                     tiles[k] = getTileContent(tx, ty);
+                    if (frozenTiles.has(k)) frozen.push(k);
                 }
             }
         }
     }
-    return { tiles };
+    return { tiles, frozen };
 }
 
 function clearAll() {
@@ -314,6 +334,12 @@ function broadcast(msg) {
     }
 }
 
+function resetDrawCounts() {
+    for (const client of wss.clients) {
+        if (client.drawnTiles) client.drawnTiles.clear();
+    }
+}
+
 // Only send changed tiles to clients whose viewport actually contains them.
 function broadcastTileUpdate(tileKeys) {
     const keys = [...tileKeys];
@@ -346,6 +372,10 @@ function buildTileUpdate(tileKeys) {
 
 wss.on("connection", (ws) => {
     // Client will issue a fetch for its viewport; no full snapshot dump.
+    ws.drawnTiles = new Set();
+    if (frozenTiles.size) {
+        send(ws, { kind: "freeze", tiles: [...frozenTiles] });
+    }
 
     ws.on("message", (raw) => {
         let msg;
@@ -364,7 +394,8 @@ wss.on("connection", (ws) => {
             send(ws, {
                 kind: "fetch",
                 request: msg.request,
-                tiles: result.tiles
+                tiles: result.tiles,
+                frozen: result.frozen
             });
             return;
         }
@@ -387,18 +418,40 @@ wss.on("connection", (ws) => {
 
         if (msg.kind === "draw" && Array.isArray(msg.cells)) {
             const changed = new Set();
+            const newlyFrozen = [];
             for (const c of msg.cells) {
                 if (!Array.isArray(c) || c.length < 2) continue;
                 const x = Math.floor(Number(c[0]));
                 const y = Math.floor(Number(c[1]));
                 if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
                 if (Math.abs(x) > 1000000 || Math.abs(y) > 1000000) continue;
+                const { tx, ty } = cellToTile(x, y);
+                const fk = tileKey(tx, ty);
+                if (!ws.drawnTiles.has(fk)) {
+                    if (ws.drawnTiles.size >= MAX_DRAW_TILES) continue;
+                    ws.drawnTiles.add(fk);
+                }
                 const alive = c[2] !== 0; // default alive
                 const tk = setCell(x, y, alive);
                 if (tk) changed.add(tk);
+                if (!frozenTiles.has(fk)) {
+                    frozenTiles.add(fk);
+                    newlyFrozen.push(fk);
+                }
             }
+            if (newlyFrozen.length) broadcast({ kind: "freeze", tiles: newlyFrozen });
             if (changed.size) {
                 broadcastTileUpdate(changed);
+            }
+            return;
+        }
+
+        if (msg.kind === "go") {
+            resetDrawCounts();
+            if (frozenTiles.size) {
+                const tiles = [...frozenTiles];
+                frozenTiles.clear();
+                broadcast({ kind: "unfreeze", tiles });
             }
             return;
         }
@@ -409,6 +462,12 @@ wss.on("connection", (ws) => {
                 broadcastTileUpdate(changed);
             } else {
                 broadcast({ kind: "tileUpdate", tiles: {} });
+            }
+            resetDrawCounts();
+            if (frozenTiles.size) {
+                const tiles = [...frozenTiles];
+                frozenTiles.clear();
+                broadcast({ kind: "unfreeze", tiles });
             }
         }
     });
