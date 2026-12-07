@@ -2,6 +2,9 @@ const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
 const statusEl = document.getElementById('status');
 const goBtn = document.getElementById('go');
+const menuEl = document.getElementById('menu');
+const menuPanel = document.getElementById('menuPanel');
+const toggleGridCheckbox = document.getElementById('toggleGrid');
 //const toggleBtn = document.getElementById('toggle');
 //const clearBtn = document.getElementById('clear');
 
@@ -90,6 +93,7 @@ function applyTileData(tileMap) {
 let cellSize = 12; // pixels per cell
 let camX = 0; // world cell coord at center
 let camY = 0;
+let gridVisible = toggleGridCheckbox.checked;
 
 // Interaction
 let drawing = false;
@@ -161,6 +165,7 @@ function drawLoadedBackground(rects) {
 }
 
 function drawGrid(rects) {
+    if (!gridVisible) return;
     if (cellSize < 6) return;
 
     // Only draw grid inside loaded chunks; unloaded areas stay transparent.
@@ -212,7 +217,7 @@ function draw() {
             const tile = getTile(tx, ty);
             if (!tile || !tile.cells) continue; // null = fetch in flight, missing = not loaded
             if (tile.cells.size === 0) continue;
-            ctx.fillStyle = frozenTiles.has(tileKey(tx, ty)) ? '#ffffff' : '#000000';
+            ctx.fillStyle = frozenTiles.has(tileKey(tx, ty)) ? '#000000' : '#000000'; // decisions decisions
             const baseX = tx * TILE_W;
             const baseY = ty * TILE_H;
             for (const k of tile.cells) {
@@ -223,7 +228,13 @@ function draw() {
                 const y = baseY + ly;
                 if (x < x0 || x > x1 || y < y0 || y > y1) continue;
                 const [sx, sy] = worldToScreen(x, y);
-                ctx.fillRect(Math.floor(sx) + 1, Math.floor(sy) + 1, Math.ceil(cellSize) - 1, Math.ceil(cellSize) - 1);
+                if (gridVisible) {
+                    ctx.fillRect(Math.floor(sx) + 1, Math.floor(sy) + 1, Math.ceil(cellSize) - 1, Math.ceil(cellSize) - 1);
+                } else {
+                    const ex = sx + cellSize;
+                    const ey = sy + cellSize;
+                    ctx.fillRect(Math.floor(sx), Math.floor(sy), Math.ceil(ex) - Math.floor(sx), Math.ceil(ey) - Math.floor(sy));
+                }
             }
         }
     }
@@ -591,6 +602,23 @@ goBtn.addEventListener('click', () => {
     drawnTiles.clear();
     draw();
     send({ kind: 'go' });
+});
+
+menuEl.addEventListener('click', () => {
+    menuPanel.style.display = menuPanel.style.display === 'none' ? '' : 'none';
+});
+
+menuPanel.addEventListener('click', (e) => {
+    e.stopPropagation();
+});
+
+toggleGridCheckbox.addEventListener('change', () => {
+    gridVisible = toggleGridCheckbox.checked;
+    draw();
+});
+
+document.addEventListener('click', (e) => {
+    if (!menuEl.contains(e.target)) menuPanel.style.display = 'none';
 });
 
 /*toggleBtn.addEventListener('click', () => {
