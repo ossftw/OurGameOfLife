@@ -1,0 +1,4 @@
+node_modules/
+life.db
+life.db-wal
+life.db-shm

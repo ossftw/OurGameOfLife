@@ -1,0 +1,29 @@
+html,
+body {
+    background-color:gray;
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+}
+
+#bar {
+    background-color: blue;
+    position: fixed;
+    z-index: 10;
+    display: flex;
+    gap: 10px;
+    align-items: center;
+}
+
+#bar button {
+    border: 0;
+    cursor: pointer;
+}
+
+
+canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    cursor: crosshair;
+}
