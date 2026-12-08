@@ -15,10 +15,11 @@ const MAX_DRAW_TILES = 4;
 
 // Sparse infinite board: key "x,y" -> true (source of truth, in-memory cache)
 const live = new Set();
-// cells in blue tile don't evolve until go
-const frozenTiles = new Set();
+// cells in blue tile don't evolve until go; each frozen tile is owned by one user
+const frozenOwners = new Map(); // tileKey -> ownerId
 const cellKey = (x, y) => `${x},${y}`;
 const parseCellKey = (k) => k.split(",").map(Number);
+let nextClientId = 1;
 
 // SQL database (persistent store)
 const db = new Database(DB_PATH);
@@ -100,17 +101,17 @@ function step() {
     }
 
     // Frozen tiles keep their current cells: suppress births and preserve deaths.
-    if (frozenTiles.size) {
+    if (frozenOwners.size) {
         for (const k of next) {
             if (live.has(k)) continue;
             const [x, y] = parseCellKey(k);
             const { tx, ty } = cellToTile(x, y);
-            if (frozenTiles.has(tileKey(tx, ty))) next.delete(k);
+            if (frozenOwners.has(tileKey(tx, ty))) next.delete(k);
         }
         for (const k of live) {
             const [x, y] = parseCellKey(k);
             const { tx, ty } = cellToTile(x, y);
-            if (frozenTiles.has(tileKey(tx, ty))) next.add(k);
+            if (frozenOwners.has(tileKey(tx, ty))) next.add(k);
         }
     }
 
@@ -257,7 +258,7 @@ function fetchTiles(fetchRectangles) {
                     // Prefill null then fill (mirrors OWOT flow; missing stays null).
                     if (!(k in tiles)) tiles[k] = null;
                     tiles[k] = getTileContent(tx, ty);
-                    if (frozenTiles.has(k)) frozen.push(k);
+                    if (frozenOwners.has(k)) frozen.push(k);
                 }
             }
         }
@@ -340,6 +341,17 @@ function resetDrawCounts() {
     }
 }
 
+function releaseTilesForOwner(ownerId) {
+    const released = [];
+    for (const [k, owner] of frozenOwners.entries()) {
+        if (owner === ownerId) {
+            frozenOwners.delete(k);
+            released.push(k);
+        }
+    }
+    return released;
+}
+
 // Only send changed tiles to clients whose viewport actually contains them.
 function broadcastTileUpdate(tileKeys) {
     const keys = [...tileKeys];
@@ -372,9 +384,10 @@ function buildTileUpdate(tileKeys) {
 
 wss.on("connection", (ws) => {
     // Client will issue a fetch for its viewport; no full snapshot dump.
+    ws.id = nextClientId++;
     ws.drawnTiles = new Set();
-    if (frozenTiles.size) {
-        send(ws, { kind: "freeze", tiles: [...frozenTiles] });
+    if (frozenOwners.size) {
+        send(ws, { kind: "freeze", tiles: [...frozenOwners.keys()] });
     }
 
     ws.on("message", (raw) => {
@@ -427,17 +440,17 @@ wss.on("connection", (ws) => {
                 if (Math.abs(x) > 1000000 || Math.abs(y) > 1000000) continue;
                 const { tx, ty } = cellToTile(x, y);
                 const fk = tileKey(tx, ty);
+                const owner = frozenOwners.get(fk);
+                if (owner !== undefined && owner !== ws.id) continue;
                 if (!ws.drawnTiles.has(fk)) {
                     if (ws.drawnTiles.size >= MAX_DRAW_TILES) continue;
                     ws.drawnTiles.add(fk);
+                    frozenOwners.set(fk, ws.id);
+                    newlyFrozen.push(fk);
                 }
                 const alive = c[2] !== 0; // default alive
                 const tk = setCell(x, y, alive);
                 if (tk) changed.add(tk);
-                if (!frozenTiles.has(fk)) {
-                    frozenTiles.add(fk);
-                    newlyFrozen.push(fk);
-                }
             }
             if (newlyFrozen.length) broadcast({ kind: "freeze", tiles: newlyFrozen });
             if (changed.size) {
@@ -447,11 +460,10 @@ wss.on("connection", (ws) => {
         }
 
         if (msg.kind === "go") {
-            resetDrawCounts();
-            if (frozenTiles.size) {
-                const tiles = [...frozenTiles];
-                frozenTiles.clear();
-                broadcast({ kind: "unfreeze", tiles });
+            ws.drawnTiles.clear();
+            const released = releaseTilesForOwner(ws.id);
+            if (released.length) {
+                broadcast({ kind: "unfreeze", tiles: released });
             }
             return;
         }
@@ -464,11 +476,18 @@ wss.on("connection", (ws) => {
                 broadcast({ kind: "tileUpdate", tiles: {} });
             }
             resetDrawCounts();
-            if (frozenTiles.size) {
-                const tiles = [...frozenTiles];
-                frozenTiles.clear();
+            if (frozenOwners.size) {
+                const tiles = [...frozenOwners.keys()];
+                frozenOwners.clear();
                 broadcast({ kind: "unfreeze", tiles });
             }
+        }
+    });
+
+    ws.on("close", () => {
+        const released = releaseTilesForOwner(ws.id);
+        if (released.length) {
+            broadcast({ kind: "unfreeze", tiles: released });
         }
     });
 });

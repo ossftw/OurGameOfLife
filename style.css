@@ -7,7 +7,7 @@ body {
 }
 
 #bar {
-    background-color: yellow;
+    background-color: blue;
     position: fixed;
     z-index: 10;
     display: flex;
@@ -16,7 +16,7 @@ body {
 }
 
 #menu {
-    background-color: yellow;
+    background-color: blue;
     position: fixed;
     top: 0;
     right: 0;
@@ -36,7 +36,7 @@ body {
 }
 
 #menuPanel {
-    background-color: yellow;
+    background-color: blue;
 }
 
 #menuPanel label {
@@ -48,7 +48,7 @@ body {
 }
 
 #chat {
-    background-color: yellow;
+    background-color: blue;
     position: fixed;
     z-index: 10;
     display: flex;

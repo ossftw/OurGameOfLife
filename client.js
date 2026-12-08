@@ -487,7 +487,11 @@ function connect() {
 
         if (msg.kind === 'unfreeze') {
             removeFrozenTiles(msg.tiles);
-            drawnTiles.clear();
+            if (Array.isArray(msg.tiles)) {
+                for (const k of msg.tiles) drawnTiles.delete(k);
+            } else {
+                drawnTiles.clear();
+            }
             if (!pausedLocal) draw();
             return;
         }
@@ -512,6 +516,8 @@ function sendDraw(x, y, value) {
     const tx = floorDiv(x, TILE_W);
     const ty = floorDiv(y, TILE_H);
     const fk = tileKey(tx, ty);
+    // Don't draw into a tile frozen by someone else.
+    if (frozenTiles.has(fk) && !drawnTiles.has(fk)) return;
     if (!drawnTiles.has(fk)) {
         if (drawnTiles.size >= MAX_DRAW_TILES) return;
         drawnTiles.add(fk);
@@ -598,7 +604,8 @@ window.addEventListener('keyup', (e) => {
 });
 
 goBtn.addEventListener('click', () => {
-    frozenTiles.clear();
+    // Only release this user's own drawing spaces; server will unfreeze just our tiles.
+    for (const k of drawnTiles) frozenTiles.delete(k);
     drawnTiles.clear();
     draw();
     send({ kind: 'go' });
